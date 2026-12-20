@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>掲示板</title>
+<style>
+:root{font-family:"Yu Gothic",Meiryo,sans-serif;color:#202c37;background:#f3f5f8;line-height:1.65;--ink:#142637;--accent:#08695c;--border:#d9e0e7}
+*{box-sizing:border-box}body{margin:0}header{background:var(--ink);color:white;border-top:5px solid #46ae97}header div,main{max-width:920px;margin:auto;padding:24px}h1,h2,p{margin:0}h1{font-size:2rem}header p{color:#c0cfdc}main{display:grid;gap:18px}.panel{background:white;border:1px solid var(--border);border-radius:14px;padding:22px}.bar,.thread{display:flex;gap:12px;align-items:center;justify-content:space-between}.bar{flex-wrap:wrap}.thread{padding:15px 0;border-bottom:1px solid var(--border)}.thread:last-child{border:0;padding-bottom:0}.thread div{min-width:0}.link{color:var(--ink);background:transparent;text-align:left;font-weight:700;padding:0;overflow-wrap:anywhere}.link:hover{text-decoration:underline}.meta,small{color:#506374}.body{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px}h2{overflow-wrap:anywhere}article+article{border-top:1px solid var(--border);padding-top:16px;margin-top:16px}label{display:grid;gap:5px;font-weight:600}form{display:grid;gap:14px;margin-top:13px}input,textarea,button{font:inherit}input,textarea{width:100%;border:1px solid #a8b6c4;border-radius:7px;padding:8px 10px;background:white;color:inherit}textarea{min-height:115px;resize:vertical}button{border:0;border-radius:7px;padding:8px 14px;cursor:pointer;background:var(--accent);color:white}button.secondary{background:#e8eef3;color:var(--ink)}form button{justify-self:start}:focus-visible{outline:3px solid #3484ba;outline-offset:3px}#status:empty{display:none}#status{color:#7d2619}#results{margin-top:10px}[hidden]{display:none!important}@media(max-width:520px){header div,main{padding:15px}.panel{padding:15px}}
+</style>
+<header><div><h1>掲示板</h1><p>スレッドを立てて、話題ごとにやり取りできます。</p></div></header>
+<main>
+<small>投稿はこのブラウザに保存されます。</small>
+<p id="status" role="status"></p>
+<section id="listing" class="panel">
+<div class="bar"><h2>スレッド一覧</h2><button id="new">＋ スレッドを立てる</button></div>
+<label style="margin-top:14px">検索<input id="search" type="search" placeholder="タイトル・投稿者・本文で検索"></label>
+<div id="results"></div>
+</section>
+<section id="editor" class="panel" hidden>
+<div class="bar"><h2>新規スレッド</h2><button id="cancel" class="secondary">キャンセル</button></div>
+<form id="create"><label>タイトル<input name="title" required maxlength="100"></label><label>名前（任意）<input name="author" maxlength="40" placeholder="名無し"></label><label>本文<textarea name="body" required maxlength="5000"></textarea></label><button>スレッドを作成</button></form>
+</section>
+<section id="detail" class="panel" hidden>
+<button class="secondary" id="back">← スレッド一覧</button>
+<h2 id="title" tabindex="-1" style="margin-top:12px"></h2>
+<div id="posts" style="margin-top:14px"></div>
+<form id="reply"><label>名前（任意）<input name="author" maxlength="40" placeholder="名無し"></label><label>返信<textarea name="body" required maxlength="5000"></textarea></label><button>返信を投稿</button></form>
+</section>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const key = 'jp-bulletin-board-v1';
+const status = byId('status');
+let threads = [];
+let writable = true;
+let activeId = '';
+try {
+  threads = JSON.parse(localStorage.getItem(key) ?? '[]');
+  if (!Array.isArray(threads)) throw new Error('Invalid board');
+} catch {
+  threads = [];
+  writable = false;
+  status.textContent = '保存データを読み込めませんでした。ブラウザの保存設定を確認してください。';
+}
+const date = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
+function element(tag, value, className) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  if (className) node.className = className;
+  return node;
+}
+function save(next) {
+  try {
+    if (!writable) throw new Error('Storage unavailable');
+    localStorage.setItem(key, JSON.stringify(next));
+    threads = next;
+    status.textContent = '';
+    return true;
+  } catch {
+    status.textContent = '投稿を保存できませんでした。入力内容はそのままです。';
+    return false;
+  }
+}
+function renderList() {
+  const query = byId('search').value.trim().toLowerCase();
+  const matches = threads.filter(thread => [thread.title, ...thread.posts.flatMap(post => [post.author, post.body])]
+    .some(value => value.toLowerCase().includes(query)));
+  matches.sort((a, b) => b.posts.at(-1).time - a.posts.at(-1).time);
+  const results = byId('results');
+  results.replaceChildren();
+  if (!matches.length) {
+    results.append(element('p', query ? '該当するスレッドはありません。' : 'まだスレッドはありません。', 'meta'));
+  }
+  for (const thread of matches) {
+    const row = element('div', '', 'thread');
+    const summary = element('div', '');
+    const open = element('button', thread.title, 'link');
+    open.onclick = () => showThread(thread.id);
+    summary.append(open, element('p', thread.posts[0].author + ' ・ 更新 ' + date.format(thread.posts.at(-1).time), 'meta'));
+    row.append(summary, element('small', '返信 ' + (thread.posts.length - 1)));
+    results.append(row);
+  }
+}
+function showThread(id) {
+  const thread = threads.find(item => item.id === id);
+  activeId = id;
+  byId('listing').hidden = true;
+  byId('editor').hidden = true;
+  byId('detail').hidden = false;
+  byId('title').textContent = thread.title;
+  byId('posts').replaceChildren(...thread.posts.map(post => {
+    const article = element('article', '');
+    article.append(element('p', post.author + ' ・ ' + date.format(post.time), 'meta'), element('p', post.body, 'body'));
+    return article;
+  }));
+}
+function showList() {
+  activeId = '';
+  byId('detail').hidden = true;
+  byId('editor').hidden = true;
+  byId('listing').hidden = false;
+  renderList();
+}
+function field(form, name) {
+  return form.elements.namedItem(name);
+}
+function requiredText(form, name) {
+  const input = field(form, name);
+  const value = input.value.trim();
+  if (!value) {
+    input.setCustomValidity('内容を入力してください。');
+    input.reportValidity();
+  }
+  return value;
+}
+function postFrom(form, body) {
+  return { author: field(form, 'author').value.trim() || '名無し', body, time: Date.now() };
+}
+byId('new').onclick = () => {
+  byId('editor').hidden = false;
+  byId('listing').hidden = true;
+  field(byId('create'), 'title').focus();
+};
+byId('cancel').onclick = byId('back').onclick = () => {
+  showList();
+  byId('new').focus();
+};
+byId('search').oninput = renderList;
+document.querySelectorAll('form').forEach(form => {
+  form.oninput = event => event.target.setCustomValidity('');
+});
+byId('create').onsubmit = event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const title = requiredText(form, 'title');
+  if (!title) return;
+  const body = requiredText(form, 'body');
+  if (!body) return;
+  const thread = { id: crypto.randomUUID(), title, posts: [postFrom(form, body)] };
+  if (save([...threads, thread])) {
+    form.reset();
+    showThread(thread.id);
+    byId('title').focus();
+  }
+};
+byId('reply').onsubmit = event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const body = requiredText(form, 'body');
+  if (!body) return;
+  const post = postFrom(form, body);
+  const next = threads.map(thread => thread.id === activeId ? { ...thread, posts: [...thread.posts, post] } : thread);
+  if (save(next)) {
+    form.reset();
+    showThread(activeId);
+    status.textContent = '返信を投稿しました。';
+  }
+};
+showList();
+</script>
+</html>
