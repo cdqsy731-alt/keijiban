@@ -9,10 +9,10 @@
 </style>
 <header><div><h1>掲示板</h1><p>スレッドを立てて、話題ごとにやり取りできます。</p></div></header>
 <main>
-<small>投稿はこのブラウザに保存されます。</small>
+<small>投稿は公開され、閲覧者全員に共有されます。</small>
 <p id="status" role="status"></p>
 <section id="listing" class="panel">
-<div class="bar"><h2>スレッド一覧</h2><button id="new">＋ スレッドを立てる</button></div>
+<div class="bar"><h2>スレッド一覧</h2><button id="refresh" class="secondary">更新</button><button id="new">＋ スレッドを立てる</button></div>
 <label style="margin-top:14px">検索<input id="search" type="search" placeholder="タイトル・投稿者・本文で検索"></label>
 <div id="results"></div>
 </section>
@@ -30,18 +30,86 @@
 <script>
 'use strict';
 const byId = id => document.getElementById(id);
-const key = 'jp-bulletin-board-v1';
+const endpoint = 'https://pumlqzzqcjerwbnvcczg.supabase.co/rest/v1/keijiban_posts';
+const headers = { apikey: 'sb_publishable_NPymKoMGNqcgpUf0Vy2Xqg_x1vspFFs' };
 const status = byId('status');
 let threads = [];
-let writable = true;
 let activeId = '';
-try {
-  threads = JSON.parse(localStorage.getItem(key) ?? '[]');
-  if (!Array.isArray(threads)) throw new Error('Invalid board');
-} catch {
-  threads = [];
-  writable = false;
-  status.textContent = '保存データを読み込めませんでした。ブラウザの保存設定を確認してください。';
+let loading = false;
+const pending = new WeakMap();
+
+async function refresh() {
+  if (loading) return false;
+  loading = true;
+  byId('refresh').disabled = true;
+  status.textContent = '読み込み中…';
+  try {
+    const rows = [];
+    const page = new URL(endpoint);
+    page.search = 'select=id,thread_id,title,author,body,created_at&order=id.asc&limit=200';
+    while (true) {
+      const response = await fetch(page, { headers, cache: 'no-store' });
+      if (!response.ok) throw new Error('Read failed');
+      const batch = await response.json();
+      if (!batch.length) break;
+      rows.push(...batch);
+      page.searchParams.set('id', 'gt.' + batch.at(-1).id);
+    }
+    const topics = new Map();
+    for (const row of rows) {
+      if (!row.thread_id) topics.set(row.id, { id: row.id, title: row.title, posts: [toPost(row)] });
+    }
+    rows.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id));
+    for (const row of rows) {
+      if (row.thread_id) topics.get(row.thread_id)?.posts.push(toPost(row));
+    }
+    threads = [...topics.values()];
+    renderList();
+    if (activeId && topics.has(activeId)) showThread(activeId);
+    else if (activeId) showList();
+    status.textContent = '';
+    return true;
+  } catch {
+    status.textContent = '掲示板を読み込めませんでした。「更新」で再試行できます。';
+    return false;
+  } finally {
+    loading = false;
+    byId('refresh').disabled = false;
+  }
+}
+
+function toPost(row) {
+  return { author: row.author, body: row.body, time: Date.parse(row.created_at) };
+}
+
+async function publish(form, fields) {
+  const button = form.querySelector('button');
+  if (button.disabled) return null;
+  const signature = JSON.stringify(fields);
+  let attempt = pending.get(form);
+  if (attempt?.signature !== signature) {
+    attempt = { signature, id: crypto.randomUUID() };
+    pending.set(form, attempt);
+  }
+  button.disabled = true;
+  byId('refresh').disabled = true;
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=minimal' },
+      body: JSON.stringify({ id: attempt.id, ...fields })
+    });
+    if (!response.ok) throw new Error('Write failed');
+    pending.delete(form);
+    form.reset();
+    return attempt.id;
+  } catch {
+    status.textContent = '投稿を確認できませんでした。入力内容を保持しました。同じ内容で再試行できます。';
+    return null;
+  } finally {
+    button.disabled = false;
+    byId('refresh').disabled = loading;
+  }
 }
 const date = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
 function element(tag, value, className) {
@@ -49,18 +117,6 @@ function element(tag, value, className) {
   node.textContent = value;
   if (className) node.className = className;
   return node;
-}
-function save(next) {
-  try {
-    if (!writable) throw new Error('Storage unavailable');
-    localStorage.setItem(key, JSON.stringify(next));
-    threads = next;
-    status.textContent = '';
-    return true;
-  } catch {
-    status.textContent = '投稿を保存できませんでした。入力内容はそのままです。';
-    return false;
-  }
 }
 function renderList() {
   const query = byId('search').value.trim().toLowerCase();
@@ -114,8 +170,8 @@ function requiredText(form, name) {
   }
   return value;
 }
-function postFrom(form, body) {
-  return { author: field(form, 'author').value.trim() || '名無し', body, time: Date.now() };
+function authorFrom(form) {
+  return field(form, 'author').value.trim() || '名無し';
 }
 byId('new').onclick = () => {
   byId('editor').hidden = false;
@@ -126,37 +182,43 @@ byId('cancel').onclick = byId('back').onclick = () => {
   showList();
   byId('new').focus();
 };
+byId('refresh').onclick = refresh;
 byId('search').oninput = renderList;
 document.querySelectorAll('form').forEach(form => {
   form.oninput = event => event.target.setCustomValidity('');
 });
-byId('create').onsubmit = event => {
+byId('create').onsubmit = async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const title = requiredText(form, 'title');
   if (!title) return;
   const body = requiredText(form, 'body');
   if (!body) return;
-  const thread = { id: crypto.randomUUID(), title, posts: [postFrom(form, body)] };
-  if (save([...threads, thread])) {
-    form.reset();
-    showThread(thread.id);
+  const id = await publish(form, { title, author: authorFrom(form), body });
+  if (!id) return;
+  showList();
+  if (await refresh() && threads.some(thread => thread.id === id)) {
+    showThread(id);
     byId('title').focus();
+    status.textContent = 'スレッドを投稿しました。';
+  } else {
+    status.textContent = 'スレッドを投稿しました。一覧の「更新」で表示を再試行できます。';
   }
 };
-byId('reply').onsubmit = event => {
+byId('reply').onsubmit = async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const body = requiredText(form, 'body');
-  if (!body) return;
-  const post = postFrom(form, body);
-  const next = threads.map(thread => thread.id === activeId ? { ...thread, posts: [...thread.posts, post] } : thread);
-  if (save(next)) {
-    form.reset();
-    showThread(activeId);
-    status.textContent = '返信を投稿しました。';
+  if (!body || !activeId) return;
+  const id = await publish(form, { thread_id: activeId, author: authorFrom(form), body });
+  if (!id) return;
+  if (await refresh()) status.textContent = '返信を投稿しました。';
+  else {
+    showList();
+    status.textContent = '返信を投稿しました。一覧の「更新」で表示を再試行できます。';
   }
 };
 showList();
+refresh();
 </script>
 </html>
